@@ -80,8 +80,31 @@ runs:
         echo "commit=$full" >> "$GITHUB_OUTPUT"
         echo "RATTLE_COMMIT=$full" >> "$GITHUB_ENV"
         if [ "$SWAP_GB" != 0 ] && [ ! -f /mnt/rattle-swap ]; then
-          sudo fallocate -l "${SWAP_GB}G" /mnt/rattle-swap && sudo chmod 600 /mnt/rattle-swap
-          sudo mkswap /mnt/rattle-swap > /dev/null && sudo swapon /mnt/rattle-swap
+          # Leave room on the disk for the sources and the build: shrink the swap file to fit, or
+          # skip it, rather than fill the disk. On some runners /mnt shares the root disk.
+          sudo mkdir -p /mnt
+          keep_gb=12
+          free_gb=$(( $(df --output=avail -k /mnt | tail -1) / 1048576 ))
+          size_gb=$SWAP_GB
+          if [ $(( free_gb - keep_gb )) -lt "$size_gb" ]; then
+            size_gb=$(( free_gb - keep_gb ))
+            if [ "$size_gb" -ge 1 ]; then
+              echo "::warning::Only ${free_gb} GiB free on /mnt, so the swap file is ${size_gb} GiB instead of ${SWAP_GB} GiB (${keep_gb} GiB stay free for the build). Free more disk first for the full size; see the README."
+            fi
+          fi
+          if [ "$size_gb" -ge 1 ]; then
+            if sudo fallocate -l "${size_gb}G" /mnt/rattle-swap; then
+              sudo chmod 600 /mnt/rattle-swap
+              sudo mkswap /mnt/rattle-swap > /dev/null
+              sudo swapon /mnt/rattle-swap
+              echo "Added ${size_gb} GiB of swap"
+            else
+              sudo rm -f /mnt/rattle-swap
+              echo "::warning::Couldn't allocate a ${size_gb} GiB swap file, so no swap was added."
+            fi
+          else
+            echo "::warning::Not enough free disk on /mnt for swap, so none was added. A proved build may run out of memory; see the README."
+          fi
         fi
 
     - name: Fetch the sources
